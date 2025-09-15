@@ -1,19 +1,7 @@
-﻿// D3D11_Groups_XAudio2_Procedural.cpp
-// FPS-камера (мышь yaw/pitch, W/S/A/D/Q/E), скрытый курсор
-// Группы фигур: кубы (красные), пирамиды (синие), увеличенный шаг раскладки
-// Плоскость-земля под фигурами, чтобы видно было их движение
-// Управление фигурами (групповое) цифрами:
-//   1: Z+ (вперёд)    2: Z- (назад)
-//   3: X- (влево)     4: X+ (вправо)
-//   5: поворот CW     6: поворот CCW
-//   7: масштаб +      8: масштаб -
-// Звук: XAudio2, 8 процедурных тонов (без WAV), наложение звуков (voice pool), звук на «нажатие»
-#define NOMINMAX
+﻿#define NOMINMAX
 #include <algorithm>
 #include <windows.h>
 #include <dsound.h> 
-#pragma comment(lib, "dsound.lib")  
-#pragma comment(lib, "dxguid.lib")   
 #include <d3d11.h>
 #include <dxgi.h>
 #include <d3dcompiler.h>
@@ -22,6 +10,8 @@
 #include <cstdint>
 #include <cassert>
 
+#pragma comment(lib, "dsound.lib")  // - подключение библиотеки передеет доп инстреукции линковшмку 
+#pragma comment(lib, "dxguid.lib")   
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -54,22 +44,22 @@ ID3D11Buffer* g_CB = nullptr; // World/View/Proj/Color
 struct SimpleVertex { XMFLOAT3 Pos; };
 struct CBData { XMMATRIX World, View, Proj; XMFLOAT4 Color; };
 
-// Геометрия
+// Геометрия - буферы для куба пирамиды и плоскости (буферы вершин позиция нормаль кординаты uv)
 ID3D11Buffer* g_VB_Cube = nullptr, * g_IB_Cube = nullptr; UINT g_CubeIndexCount = 0;
 ID3D11Buffer* g_VB_Pyr = nullptr, * g_IB_Pyr = nullptr; UINT g_PyrIndexCount = 0;
 ID3D11Buffer* g_VB_Plane = nullptr, * g_IB_Plane = nullptr; UINT g_PlaneIndexCount = 0;
 
-// Камера
+// Камера - ее позиция,  обертка над вектром,чтобы удобнее хранить данные 
 XMFLOAT3 g_CameraPos = { 0.0f, 4.0f, -20.0f };
 XMFLOAT3 g_CameraUp = { 0.0f, 1.0f,   0.0f };
-float g_Yaw = 0.0f, g_Pitch = 0.0f;
+float g_Yaw = 0.0f, g_Pitch = 0.0f; // - поворот и наклоны 
 bool  g_FirstMouse = true;
 POINT g_Center{};
 float g_Aspect = float(WIN_WIDTH) / float(WIN_HEIGHT);
 
 // Тайминг
-LARGE_INTEGER g_Freq{}, g_Prev{};
-float g_DeltaTime = 0.0f;
+LARGE_INTEGER g_Freq{}, g_Prev{}; // - количесво таков в секунду 
+float g_DeltaTime = 0.0f; // - разница во времени 
 
 // Инстансы/сцена
 struct Instance {
@@ -88,18 +78,22 @@ float    g_Spacing = 6.0f; // увеличенное расстояние меж
 LPDIRECTSOUND8        g_DSound = nullptr;
 LPDIRECTSOUNDBUFFER   g_PrimaryBuffer = nullptr;
 
+
+
+
+
 struct WavData {
-    WAVEFORMATEX* wfx = nullptr;
-    BYTE* data = nullptr;
-    UINT32        size = 0;
+    WAVEFORMATEX* wfx = nullptr; // - формат аудиотданных 
+    BYTE* data = nullptr; // - размер в  байтах 
+    UINT32        size = 0; // размер данных в байтах 
     ~WavData() { if (wfx) CoTaskMemFree(wfx); if (data) delete[] data; }
 };
 
 struct SoundPool {
-    LPDIRECTSOUNDBUFFER* buffers = nullptr;
-    int capacity = 0;
-    int cursor = 0;
-    WavData* wav = nullptr;
+    LPDIRECTSOUNDBUFFER* buffers = nullptr; // пул звукового буфера 
+    int capacity = 0; // вместимотсть 
+    int cursor = 0; // - текуший буфер 
+    WavData* wav = nullptr; // указатель на текушею дорожку 
 };
 
 
@@ -139,7 +133,7 @@ void UpdateGroupsByKeys();
 bool IsReadyToRender();
 void Render();
 
-// XAudio2
+// Direct Sound
 bool InitAudio();
 void ShutdownAudio();
 bool GenerateTone(float frequency, float durationSec, WavData& out);
@@ -165,7 +159,7 @@ static const char* PS_SRC =
 "float4 main(PSIN i): SV_Target { return i.Col; }";
 
 // ===== Entry =====
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) // - точка входа в windows приложение 
 {
     if (!InitWindow(hInst) || !InitD3D()) return 0;
     if (!InitAudio()) return 0;
@@ -203,7 +197,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 }
 
 // ===== Win32 =====
-bool InitWindow(HINSTANCE hInst)
+bool InitWindow(HINSTANCE hInst) // - отрисовка окна 
 {
     WNDCLASSEX wc{ sizeof(wc) };
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -225,7 +219,7 @@ bool InitWindow(HINSTANCE hInst)
     return true;
 }
 
-LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) // - реакция на события в окне 
 {
     switch (msg)
     {
@@ -252,7 +246,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 }
 
 // ===== D3D init/cleanup =====
-bool InitD3D()
+bool InitD3D() // - инициализация и отчиста буфера в directx и его функциях
 {
     DXGI_SWAP_CHAIN_DESC scd{};
     scd.BufferCount = 2;
@@ -303,7 +297,7 @@ void CleanupD3D()
     SafeRelease(g_Device);
 }
 
-bool CreateBackbufferTargets(UINT width, UINT height)
+bool CreateBackbufferTargets(UINT width, UINT height) // функция для вывода цвета и рендера глубины и геометрии и куда это отрисовывать 
 {
     ID3D11Texture2D* backBuffer = nullptr;
     HR(g_SwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuffer));
@@ -707,7 +701,7 @@ void Render()
     g_SwapChain->Present(1, 0);
 }
 
-// ===== XAudio2: инициализация, генерация тонов, пулы и проигрывание =====
+// ===== DirectSound: инициализация, генерация тонов, пулы и проигрывание =====
 static LONG ToDSVol(float volume01)
 {
     if (volume01 <= 0.0001f) return DSBVOLUME_MIN;
