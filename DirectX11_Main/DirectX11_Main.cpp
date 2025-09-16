@@ -1,28 +1,20 @@
-﻿// D3D11_Groups_XAudio2_Procedural.cpp
-// FPS-камера (мышь yaw/pitch, W/S/A/D/Q/E), скрытый курсор
-// Группы фигур: кубы (красные), пирамиды (синие), увеличенный шаг раскладки
-// Плоскость-земля под фигурами, чтобы видно было их движение
-// Управление фигурами (групповое) цифрами:
-//   1: Z+ (вперёд)    2: Z- (назад)
-//   3: X- (влево)     4: X+ (вправо)
-//   5: поворот CW     6: поворот CCW
-//   7: масштаб +      8: масштаб -
-// Звук: XAudio2, 8 процедурных тонов (без WAV), наложение звуков (voice pool), звук на «нажатие»
-
+﻿#define NOMINMAX
+#include <algorithm>
 #include <windows.h>
+#include <dsound.h> 
 #include <d3d11.h>
 #include <dxgi.h>
 #include <d3dcompiler.h>
 #include <DirectXMath.h>
-#include <xaudio2.h>
 #include <cmath>
 #include <cstdint>
 #include <cassert>
 
+#pragma comment(lib, "dsound.lib")  // - подключение библиотеки передеет доп инстреукции линковшмку 
+#pragma comment(lib, "dxguid.lib")   
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
-#pragma comment(lib, "xaudio2.lib")
 
 using namespace DirectX;
 
@@ -52,22 +44,22 @@ ID3D11Buffer* g_CB = nullptr; // World/View/Proj/Color
 struct SimpleVertex { XMFLOAT3 Pos; };
 struct CBData { XMMATRIX World, View, Proj; XMFLOAT4 Color; };
 
-// Геометрия
+// Геометрия - буферы для куба пирамиды и плоскости (буферы вершин позиция нормаль кординаты uv)
 ID3D11Buffer* g_VB_Cube = nullptr, * g_IB_Cube = nullptr; UINT g_CubeIndexCount = 0;
 ID3D11Buffer* g_VB_Pyr = nullptr, * g_IB_Pyr = nullptr; UINT g_PyrIndexCount = 0;
 ID3D11Buffer* g_VB_Plane = nullptr, * g_IB_Plane = nullptr; UINT g_PlaneIndexCount = 0;
 
-// Камера
+// Камера - ее позиция,  обертка над вектром,чтобы удобнее хранить данные 
 XMFLOAT3 g_CameraPos = { 0.0f, 4.0f, -20.0f };
 XMFLOAT3 g_CameraUp = { 0.0f, 1.0f,   0.0f };
-float g_Yaw = 0.0f, g_Pitch = 0.0f;
+float g_Yaw = 0.0f, g_Pitch = 0.0f; // - поворот и наклоны 
 bool  g_FirstMouse = true;
 POINT g_Center{};
 float g_Aspect = float(WIN_WIDTH) / float(WIN_HEIGHT);
 
 // Тайминг
-LARGE_INTEGER g_Freq{}, g_Prev{};
-float g_DeltaTime = 0.0f;
+LARGE_INTEGER g_Freq{}, g_Prev{}; // - количесво таков в секунду 
+float g_DeltaTime = 0.0f; // - разница во времени 
 
 // Инстансы/сцена
 struct Instance {
@@ -83,16 +75,27 @@ Instance g_Cubes[CUBES_X * CUBES_Z];
 Instance g_Pyrs[PYRS_X * PYRS_Z];
 float    g_Spacing = 6.0f; // увеличенное расстояние между фигурами
 
-// ===== XAudio2 (процедурные тоны) =====
-IXAudio2* g_XAudio = nullptr;
-IXAudio2MasteringVoice* g_MasterVoice = nullptr;
+LPDIRECTSOUND8        g_DSound = nullptr;
+LPDIRECTSOUNDBUFFER   g_PrimaryBuffer = nullptr;
+
+
+
+
 
 struct WavData {
-    WAVEFORMATEX* wfx = nullptr; // CoTaskMemAlloc
-    BYTE* data = nullptr; // new[]
-    UINT32        size = 0;
+    WAVEFORMATEX* wfx = nullptr; // - формат аудиотданных 
+    BYTE* data = nullptr; // - размер в  байтах 
+    UINT32        size = 0; // размер данных в байтах 
     ~WavData() { if (wfx) CoTaskMemFree(wfx); if (data) delete[] data; }
 };
+
+struct SoundPool {
+    LPDIRECTSOUNDBUFFER* buffers = nullptr; // пул звукового буфера 
+    int capacity = 0; // вместимотсть 
+    int cursor = 0; // - текуший буфер 
+    WavData* wav = nullptr; // указатель на текушею дорожку 
+};
+
 
 enum class Sfx : int {
     MoveForward = 0,  // 1
@@ -106,13 +109,6 @@ enum class Sfx : int {
     Count
 };
 static const int SFX_COUNT = (int)Sfx::Count;
-
-struct SoundPool {
-    IXAudio2SourceVoice** voices = nullptr;
-    int capacity = 0;
-    int cursor = 0;
-    WavData* wav = nullptr; // не владеет
-};
 
 WavData   g_Sounds[SFX_COUNT];
 SoundPool g_Pools[SFX_COUNT];
@@ -137,7 +133,7 @@ void UpdateGroupsByKeys();
 bool IsReadyToRender();
 void Render();
 
-// XAudio2
+// Direct Sound
 bool InitAudio();
 void ShutdownAudio();
 bool GenerateTone(float frequency, float durationSec, WavData& out);
@@ -163,7 +159,7 @@ static const char* PS_SRC =
 "float4 main(PSIN i): SV_Target { return i.Col; }";
 
 // ===== Entry =====
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) // - точка входа в windows приложение 
 {
     if (!InitWindow(hInst) || !InitD3D()) return 0;
     if (!InitAudio()) return 0;
@@ -201,7 +197,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 }
 
 // ===== Win32 =====
-bool InitWindow(HINSTANCE hInst)
+bool InitWindow(HINSTANCE hInst) // - отрисовка окна 
 {
     WNDCLASSEX wc{ sizeof(wc) };
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -223,7 +219,7 @@ bool InitWindow(HINSTANCE hInst)
     return true;
 }
 
-LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) // - реакция на события в окне 
 {
     switch (msg)
     {
@@ -250,7 +246,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 }
 
 // ===== D3D init/cleanup =====
-bool InitD3D()
+bool InitD3D() // - инициализация и отчиста буфера в directx и его функциях
 {
     DXGI_SWAP_CHAIN_DESC scd{};
     scd.BufferCount = 2;
@@ -301,7 +297,7 @@ void CleanupD3D()
     SafeRelease(g_Device);
 }
 
-bool CreateBackbufferTargets(UINT width, UINT height)
+bool CreateBackbufferTargets(UINT width, UINT height) // функция для вывода цвета и рендера глубины и геометрии и куда это отрисовывать 
 {
     ID3D11Texture2D* backBuffer = nullptr;
     HR(g_SwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuffer));
@@ -619,9 +615,9 @@ void UpdateGroupsByKeys()
 
                 if (dscale != 0.0f)
                 {
-                    a[i].scale.x = max(0.2f, a[i].scale.x + dscale);
-                    a[i].scale.y = max(0.2f, a[i].scale.y + dscale);
-                    a[i].scale.z = max(0.2f, a[i].scale.z + dscale);
+                    a[i].scale.x = std::max(0.2f, a[i].scale.x + dscale);
+                    a[i].scale.y = std::max(0.2f, a[i].scale.y + dscale);
+                    a[i].scale.z = std::max(0.2f, a[i].scale.z + dscale);
                 }
             }
         };
@@ -705,37 +701,63 @@ void Render()
     g_SwapChain->Present(1, 0);
 }
 
-// ===== XAudio2: инициализация, генерация тонов, пулы и проигрывание =====
+// ===== DirectSound: инициализация, генерация тонов, пулы и проигрывание =====
+static LONG ToDSVol(float volume01)
+{
+    if (volume01 <= 0.0001f) return DSBVOLUME_MIN;
+    if (volume01 >= 0.999f)  return 0;
+    float dB = 20.0f * log10f(volume01);
+    LONG ds = LONG(dB * 100.0f);
+    if (ds < DSBVOLUME_MIN) ds = DSBVOLUME_MIN;
+    if (ds > 0) ds = 0;
+    return ds;
+}
+
 bool InitAudio()
 {
-    HRESULT hr = XAudio2Create(&g_XAudio, 0, XAUDIO2_DEFAULT_PROCESSOR);
-    if (FAILED(hr)) return false;
-    hr = g_XAudio->CreateMasteringVoice(&g_MasterVoice);
-    return SUCCEEDED(hr);
+    if (FAILED(DirectSoundCreate8(NULL, &g_DSound, NULL))) return false;
+    if (FAILED(g_DSound->SetCooperativeLevel(g_hWnd, DSSCL_PRIORITY))) return false;
+
+    DSBUFFERDESC bd{};
+    bd.dwSize = sizeof(bd);
+    bd.dwFlags = DSBCAPS_PRIMARYBUFFER;
+    if (FAILED(g_DSound->CreateSoundBuffer(&bd, &g_PrimaryBuffer, NULL))) return false;
+
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = 1;
+    wfx.nSamplesPerSec = 44100;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = (wfx.wBitsPerSample / 8) * wfx.nChannels;
+    wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+    g_PrimaryBuffer->SetFormat(&wfx);
+
+    return true;
 }
+
 
 void ShutdownAudio()
 {
-    // Source-голоса
     for (int i = 0; i < SFX_COUNT; ++i)
     {
         SoundPool& P = g_Pools[i];
-        if (P.voices)
+        if (P.buffers)
         {
             for (int v = 0; v < P.capacity; ++v)
             {
-                if (P.voices[v]) { P.voices[v]->DestroyVoice(); P.voices[v] = nullptr; }
+                if (P.buffers[v]) { P.buffers[v]->Stop(); P.buffers[v]->Release(); }
             }
-            delete[] P.voices; P.voices = nullptr;
+            delete[] P.buffers;
+            P.buffers = nullptr;
         }
         P.capacity = 0; P.cursor = 0; P.wav = nullptr;
     }
+    for (int i = 0; i < SFX_COUNT; ++i) g_Sounds[i] = WavData();
 
-    if (g_MasterVoice) { g_MasterVoice->DestroyVoice(); g_MasterVoice = nullptr; }
-    if (g_XAudio) { g_XAudio->Release(); g_XAudio = nullptr; }
-
-    for (int i = 0; i < SFX_COUNT; ++i) g_Sounds[i] = WavData(); // деструктор освободит
+    SafeRelease(g_PrimaryBuffer);
+    SafeRelease(g_DSound);
 }
+
 
 bool GenerateTone(float frequency, float durationSec, WavData& out)
 {
@@ -774,18 +796,33 @@ bool CreatePoolFor(int idx, int polyphony)
     SoundPool& P = g_Pools[idx];
     P.capacity = polyphony;
     P.cursor = 0;
-    P.voices = new IXAudio2SourceVoice * [polyphony] {};
+    P.buffers = new LPDIRECTSOUNDBUFFER[polyphony]{};
     P.wav = &g_Sounds[idx];
 
     for (int i = 0; i < polyphony; ++i)
     {
-        IXAudio2SourceVoice* v = nullptr;
-        HRESULT hr = g_XAudio->CreateSourceVoice(&v, P.wav->wfx);
-        if (FAILED(hr)) return false;
-        P.voices[i] = v;
+        DSBUFFERDESC desc{};
+        desc.dwSize = sizeof(desc);
+        desc.dwFlags = DSBCAPS_GLOBALFOCUS | DSBCAPS_CTRLVOLUME;
+        desc.dwBufferBytes = P.wav->size;
+        desc.lpwfxFormat = P.wav->wfx;
+
+        LPDIRECTSOUNDBUFFER buf = nullptr;
+        if (FAILED(g_DSound->CreateSoundBuffer(&desc, &buf, NULL))) return false;
+
+        void* p1; DWORD s1; void* p2; DWORD s2;
+        if (SUCCEEDED(buf->Lock(0, P.wav->size, &p1, &s1, &p2, &s2, 0)))
+        {
+            if (p1 && s1) memcpy(p1, P.wav->data, s1);
+            if (p2 && s2) memcpy(p2, P.wav->data + s1, s2);
+            buf->Unlock(p1, s1, p2, s2);
+        }
+        buf->SetVolume(ToDSVol(1.0f));
+        P.buffers[i] = buf;
     }
     return true;
 }
+
 
 bool LoadAllSfxProcedural()
 {
@@ -815,22 +852,17 @@ void PlayEffect(Sfx fx, float volume)
     int idx = (int)fx;
     if (idx < 0 || idx >= SFX_COUNT) return;
     SoundPool& P = g_Pools[idx];
-    if (!P.voices || P.capacity <= 0 || !P.wav) return;
+    if (!P.buffers || P.capacity <= 0) return;
 
     int vIdx = P.cursor;
     P.cursor = (P.cursor + 1) % P.capacity;
 
-    IXAudio2SourceVoice* voice = P.voices[vIdx];
-    if (!voice) return;
+    LPDIRECTSOUNDBUFFER buf = P.buffers[vIdx];
+    if (!buf) return;
 
-    XAUDIO2_BUFFER buf{};
-    buf.AudioBytes = P.wav->size;
-    buf.pAudioData = P.wav->data;
-    buf.Flags = XAUDIO2_END_OF_STREAM;
-
-    voice->Stop();
-    voice->FlushSourceBuffers();
-    voice->SetVolume(volume);
-    voice->SubmitSourceBuffer(&buf);
-    voice->Start();
+    buf->Stop();
+    buf->SetCurrentPosition(0);
+    buf->SetVolume(ToDSVol(volume));
+    buf->Play(0, 0, 0);
 }
+
